@@ -2,6 +2,10 @@
 
 Every change, why it was made, and what it breaks. Newest first.
 
+## 2026-12-10 (Codex)
+
+- Removed the obsolete `gpt-5.6-sol` override from the Tier 3 README example. The example now follows the generated command and uses the configured Codex model.
+
 ## 2.1.0 — 2026-11-24 (Claude Code)
 
 **Behaviour change:** the script now runs Socket itself (new **Tier 2c**). A machine
