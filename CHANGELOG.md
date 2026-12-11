@@ -4,6 +4,7 @@ Every change, why it was made, and what it breaks. Newest first.
 
 ## 2026-12-10 (Claude Code)
 
+- Branch protection (Qoder review, Dec 2): `protect-main` ruleset now requires the 3 CI checks before a PR merges; admin bypass kept for direct pushes. GitHub setting, no code change.
 - Added the scanner-ladder diagram (`docs/scanner-ladder.svg`, made in Archify) as the README banner. Docs only, no behaviour change.
 
 ## 2026-12-10 (Codex)

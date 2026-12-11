@@ -182,8 +182,9 @@ this was a timing hold, not a reversal. Do not re-litigate it.
    issues, because it is made of attack patterns. This is read-the-flagged-line work
    (Tier 3/4), not rip-it-out work. More useful now than at scan time, since engine
    findings route into the flagged list as of v1.0.0.
-4. **Branch protection**, so a PR to a security scanner cannot be merged without the
-   ladder run on it. `SECURITY.md` promises this; nothing enforces it yet.
+4. ~~**Branch protection**~~ **DONE 2026-12-10:** ruleset `protect-main` now requires
+   `shellcheck`, `scans fixtures correctly`, `refuses to run without engines` before a PR
+   merges (plus no force-push/delete). Repo admins bypass, so direct pushes to main still work.
 5. **Bump `actions/checkout@v4` → `v5`.** Node 20 deprecation warning on every run;
    currently force-run on Node 24. Not breaking yet.
 6. **Gate 1 has no CVE check — known-vulnerable deps pass silently (found 2026-09-24,
