@@ -40,6 +40,8 @@ ends at the exit code has skipped the part that does the actual work.
 
 ## The ladder
 
+![scan-before-pull scanner ladder: cheap checks always, expensive ones only on a flag or disagreement](docs/scanner-ladder.svg)
+
 | Tier | Cost | What runs | Exit condition |
 |---|---|---|---|
 | **0** | free, <1s | triage — install hooks, network surface, size | inert by shape |

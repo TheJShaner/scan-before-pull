@@ -2,6 +2,10 @@
 
 Every change, why it was made, and what it breaks. Newest first.
 
+## 2026-12-10 (Claude Code)
+
+- Added the scanner-ladder diagram (`docs/scanner-ladder.svg`, made in Archify) to the top of README "The ladder". Docs only, no behaviour change.
+
 ## 2026-12-10 (Codex)
 
 - Removed the obsolete `gpt-5.6-sol` override from the Tier 3 README example. The example now follows the generated command and uses the configured Codex model.
