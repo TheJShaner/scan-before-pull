@@ -1,5 +1,7 @@
 # scan-before-pull
 
+![scan-before-pull scanner ladder: cheap checks always, expensive ones only on a flag or disagreement](docs/scanner-ladder.svg)
+
 A tiered security scanner for AI agent skills, plugins, and repos — built around one
 idea: **most scans should cost nothing.**
 
@@ -39,8 +41,6 @@ ends at the exit code has skipped the part that does the actual work.
 `agents/repo-intake.md` is the skill file that teaches an agent to drive it.
 
 ## The ladder
-
-![scan-before-pull scanner ladder: cheap checks always, expensive ones only on a flag or disagreement](docs/scanner-ladder.svg)
 
 | Tier | Cost | What runs | Exit condition |
 |---|---|---|---|

@@ -4,7 +4,7 @@ Every change, why it was made, and what it breaks. Newest first.
 
 ## 2026-12-10 (Claude Code)
 
-- Added the scanner-ladder diagram (`docs/scanner-ladder.svg`, made in Archify) to the top of README "The ladder". Docs only, no behaviour change.
+- Added the scanner-ladder diagram (`docs/scanner-ladder.svg`, made in Archify) as the README banner. Docs only, no behaviour change.
 
 ## 2026-12-10 (Codex)
 
