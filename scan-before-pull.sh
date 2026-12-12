@@ -877,16 +877,29 @@ else
     # One row per published artifact (wheel), so collapse to the worst per package.
     # Socket answers an unknown name with a row whose score is null (alert
     # "notFound"); drop those here so they surface as "unknown to Socket" below.
-    SK_SUM=$(jq -rs '[.[].data[] | select(.score != null)] | group_by(.name | ascii_downcase) | map({
-        n: .[0].name, v: .[0].version, sc: (map(.score.supplyChain // 0) | min),
-        hi: (map(.alerts[]? | select(.severity == "critical" or .severity == "high") | .type) | unique)})' "$SK_TMP/$SK_ECO.json")
+    # Socket splits a scoped npm name: @types/node comes back as namespace "@types" +
+    # name "node". Rebuild the full name, or every @scope/ package reads as unknown.
+    # Match key per ecosystem: npm names are exact (lowercased; foo.bar != foo-bar),
+    # PyPI collapses runs of - _ . (PEP 503). The requested list uses the same key below.
+    if ! SK_SUM=$(jq -rs --arg eco "$SK_ECO" '[.[].data[]
+        | select(.score != null and (.name | type == "string") and .name != "")
+        | .fn = (if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end)
+        | .k = (.fn | ascii_downcase | if $eco == "npm" then . else gsub("[-_.]+"; "-") end)]
+      | group_by(.k) | map({
+        n: .[0].fn, k: .[0].k, v: .[0].version, sc: (map(.score.supplyChain // 0) | min),
+        hi: (map(.alerts[]? | select(.severity == "critical" or .severity == "high") | .type) | unique)})' "$SK_TMP/$SK_ECO.json"); then
+      gap "could not read socket results for $SK_ECO"
+      echo "**⚠ ENGINE ERROR — socket results for $SK_ECO did not parse. UNKNOWN, not clean.**"
+      continue
+    fi
     SK_GOT=$(printf '%s' "$SK_SUM" | jq 'length')
     echo "$SK_ECO: $SK_N requested, $SK_GOT scored (latest release of each)  |  lowest supply-chain score: $(printf '%s' "$SK_SUM" | jq -r 'if length == 0 then "n/a" else (min_by(.sc) | "\(.sc) (\(.n))") end')"
     # A name Socket has never seen is not on the public registry: private, a typo,
     # or a dependency-confusion target. Unknown either way.
+    if [[ "$SK_ECO" == npm ]]; then SK_KEY_SED='s/x/x/'; else SK_KEY_SED='s/[-_.]+/-/g'; fi
     SK_MISS=$(comm -23 \
-      <(tr 'A-Z_.' 'a-z--' < "$SK_TMP/$SK_ECO.names" | sort -u) \
-      <(printf '%s' "$SK_SUM" | jq -r '.[].n' | tr 'A-Z_.' 'a-z--' | sort -u))
+      <(tr 'A-Z' 'a-z' < "$SK_TMP/$SK_ECO.names" | sed -E "$SK_KEY_SED" | sort -u) \
+      <(printf '%s' "$SK_SUM" | jq -r '.[].k' | sort -u))
     if [[ -n "$SK_MISS" ]]; then
       gap "$(printf '%s\n' "$SK_MISS" | grep -c .) $SK_ECO package(s) unknown to Socket"
       echo "**⚠ Not found on the public registry — private, misspelled, or a dependency-confusion target:**"

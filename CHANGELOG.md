@@ -2,6 +2,13 @@
 
 Every change, why it was made, and what it breaks. Newest first.
 
+## 2026-12-12 (Claude Code)
+
+- **Fix, Tier 2c:** every scoped npm package (`@types/node`, `@modelcontextprotocol/sdk`…) was reported "unknown to Socket", forcing a false exit `3`. Socket returns the scope in `namespace` and the rest in `name`; the script compared only `name`. It now rebuilds `namespace/name`. Found scanning `infranodus/mcp-server-infranodus` (10 false unknowns; 18/18 scored after the fix).
+- **Fix, Tier 2c (Codex review):** the requested-vs-scored comparison mapped `.` and `_` to `-` for every ecosystem, so on npm a scored `foo-bar` could hide a missing `foo.bar`. npm now matches exact (lowercased); PyPI keeps PEP 503 folding (runs of `-_.` → `-`). Rows without a usable name are dropped, and a jq parse failure now records a gap (exit `3`) instead of an empty miss list.
+- New regression fixture `tests/fixtures/scoped-npm` (expect Tier 2c "2 requested, 2 scored").
+- **Not fixed (Codex review, logged in STATUS):** npm aliases (`"x": "npm:real-pkg"`) are looked up by alias, and Tier 2c scores the latest release, not the pinned version.
+
 ## 2026-12-10 (Claude Code)
 
 - Branch protection (Qoder review, Dec 2): `protect-main` ruleset now requires the 3 CI checks before a PR merges; admin bypass kept for direct pushes. GitHub setting, no code change.
