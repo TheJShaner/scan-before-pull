@@ -1,6 +1,6 @@
 # STATUS — scan-before-pull
 
-**2026-12-12 (Claude Code):** Tier 2c fixed for scoped npm packages (false "unknown to Socket" on every `@scope/` name) and npm name matching made exact; Codex-reviewed. **NEXT (open gaps from that review):** resolve npm aliases to their real target, and score the pinned version instead of latest.
+**2026-12-12 (Claude Code):** Tier 2c fixed for scoped npm packages (false "unknown to Socket" on every `@scope/` name) and npm name matching made exact; Codex-reviewed. Released as **v2.1.1** (tag + GitHub release). **NEXT (open gaps, issue #1):** resolve npm aliases to their real target, and score the pinned version instead of latest.
 
 **2026-12-10 (Codex):** The Tier 3 README example now uses the configured model, matching the generated report. The pinned `gpt-5.6-sol` review bypassed OpenAI Thrifty and hit upstream overload (HTTP 529). The configured Thrifty group completed a Codex CLI probe.
 
