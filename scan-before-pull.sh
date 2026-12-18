@@ -611,8 +611,17 @@ echo ""
 echo "## Tier 1c — secrets (gitleaks, free)"
 # A scanned repo can ship its own .gitleaks.toml / .gitleaksignore, or sprinkle
 # `gitleaks:allow` comments, and thereby suppress every finding — producing a
-# confident "clean" chosen by the thing being scanned. Ignore repo-supplied
-# allowlists, and do not honour a repo-supplied config.
+# confident "clean" chosen by the thing being scanned. All three are defeated:
+#  - gitleaks:allow → --ignore-gitleaks-allow.
+#  - .gitleaks.toml → gitleaks loads <source>/.gitleaks.toml unless --config is
+#    given, so we pass our own config that only extends the built-in rules. (Before
+#    v2.1.2 this comment claimed it, but no --config was passed: a repo allowlist of
+#    paths=[".*"] returned rc 0 + [] = "clean". Found by Codex review 2026-12-18.)
+#  - .gitleaksignore → always read from the source dir, and no flag turns that off.
+#    It matches by fingerprint (path:rule:line), so we scan through a symlink at a
+#    random temp path: the repo cannot predict the paths it would have to list.
+#    The trailing "/" matters: without it gitleaks does not follow the link and
+#    silently scans nothing (rc 0, []).
 GL_BASELINE_NOTE=""
 if [[ -e "$DEST/.gitleaks.toml" || -e "$DEST/.gitleaksignore" ]]; then
   GL_BASELINE_NOTE="repo ships its own gitleaks config/ignore — overridden, and that is itself worth a look"
@@ -620,16 +629,25 @@ fi
 # Report goes to a private temp FILE, never /dev/stdout: gitleaks 8.30.1 cannot open
 # /dev/stdout inside $(...) on macOS, exits 1 (its "leaks found" code) with empty
 # output, and before v2.1.2 that read as "clean" (found 2026-12-17: Paperclip, 385
-# hidden matches). mktemp creates the file mode 600, --redact keeps secret values out
-# of it, and the EXIT trap removes it even if the scan is interrupted.
-GL_JSON=""; GL_ERR=""; GL_RC=99
-if GL_REPORT="$(mktemp "${TMPDIR:-/tmp}/sbp-gitleaks.XXXXXX")"; then
-  trap 'rm -f "$GL_REPORT"' EXIT
-  GL_ERR=$(gitleaks detect --source "$DEST" --no-git --ignore-gitleaks-allow --redact \
-            --report-format json --report-path "$GL_REPORT" 2>&1 >/dev/null); GL_RC=$?
-  GL_JSON=$(cat "$GL_REPORT" 2>/dev/null); rm -f "$GL_REPORT"; trap - EXIT
+# hidden matches). The temp dir is mode 700, --redact keeps secret values out of the
+# report, and the trap removes it if the scan is interrupted.
+GL_JSON=""; GL_ERR=""; GL_RC=99; GL_LINK=""
+if GL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sbp-gitleaks.XXXXXX")"; then
+  trap 'rm -rf "$GL_TMP"' EXIT
+  trap 'rm -rf "$GL_TMP"; exit 130' INT
+  trap 'rm -rf "$GL_TMP"; exit 143' TERM
+  GL_LINK="$GL_TMP/t$RANDOM$RANDOM$$"
+  if printf '[extend]\nuseDefault = true\n' > "$GL_TMP/config.toml" && ln -s "$DEST" "$GL_LINK"; then
+    GL_ERR=$(gitleaks detect --source "$GL_LINK/" --config "$GL_TMP/config.toml" --no-git \
+              --ignore-gitleaks-allow --redact \
+              --report-format json --report-path "$GL_TMP/report.json" 2>&1 >/dev/null); GL_RC=$?
+    GL_JSON=$(cat "$GL_TMP/report.json" 2>/dev/null)
+  else
+    GL_ERR="could not set up the private gitleaks work dir"
+  fi
+  rm -rf "$GL_TMP"; trap - EXIT INT TERM
 else
-  GL_ERR="could not create a private temp file for the gitleaks report"
+  GL_ERR="could not create a private temp dir for the gitleaks report"
 fi
 # Only exactly ONE parseable JSON array counts as a result. rc 0 must mean zero
 # findings and rc 1 must mean at least one; anything else (empty, garbage, several
@@ -643,11 +661,15 @@ if [[ -z "$GL_N" || "$GL_RC" -gt 1 || ( "$GL_RC" -eq 1 && "$GL_N" -eq 0 ) || ( "
 else
   if [[ "${GL_N:-0}" -gt 0 ]]; then
     FAIL=1; TIER1_CLEAN=0
+    # gitleaks reports paths under the temp link (its random name appears nowhere
+    # else in the path); cut through it to get repo-relative paths again.
+    # NUL separator written as \u0000 inside jq: a literal NUL byte in this script
+    # is dropped by bash, which emptied this list until v2.1.2 (Codex, 2026-12-18).
     echo '```'
-    printf '%s' "$GL_JSON" | jq -r '.[] | "\(.File):\(.StartLine) \(.RuleID)"' 2>/dev/null
+    printf '%s' "$GL_JSON" | jq -r --arg n "${GL_LINK##*/}" '.[] | "\(.File | sub("^.*/" + $n + "/+"; "")):\(.StartLine) \(.RuleID)"' 2>/dev/null
     echo '```'
     while IFS= read -r -d '' gf; do FLAG_ADD "$DEST/$gf"; done \
-      < <(printf '%s' "$GL_JSON" | jq -j '.[].File + " "' 2>/dev/null)
+      < <(printf '%s' "$GL_JSON" | jq -j --arg n "${GL_LINK##*/}" '.[].File | sub("^.*/" + $n + "/+"; "") + "\u0000"' 2>/dev/null)
   else
     echo "clean"
   fi
@@ -893,12 +915,12 @@ else
     # package whose metadata happens to say "429" cannot fake a quota error.
     SK_QUOTA=$( { cat "$SK_TMP/$SK_ECO.err" 2>/dev/null
                   jq -rs '.[] | select(.ok != true) | (.message // empty), (.cause // empty)' "$SK_TMP/$SK_ECO.json" 2>/dev/null; } \
-      | grep -oiE '\(429\)|insufficient quota[^")]*' | head -2 | tr '\n' ' ')
+      | grep -oiE '\(429\)|HTTP[/ 0-9.]*429|429 Too Many Requests|insufficient quota[^")]*' | head -2 | tr '\n' ' ')
     if [[ -n "$SK_QUOTA" ]]; then
-      gap "socket quota exhausted on the $SK_ECO dependency list (HTTP 429)"
-      echo "**⚠ ENGINE ERROR — Socket quota exhausted (HTTP 429). $SK_N $SK_ECO package(s) NOT checked. UNKNOWN, not clean.**"
-      echo "Each lookup batch costs 100 quota units; check with \`socket organization quota\`, wait for the"
-      echo "quota to refill, then re-run."
+      gap "socket quota exhausted on the $SK_ECO dependency list (HTTP 429) — wait an hour and re-run"
+      echo "**⚠ ENGINE ERROR — Socket hourly quota spent (HTTP 429). $SK_N $SK_ECO package(s) NOT checked. UNKNOWN, not clean.**"
+      echo "Wait an hour and re-run. The free plan refills 500 units an hour (1,000 scans a month); each batch of"
+      echo "up to 100 packages costs 100. Check with \`socket organization quota\`."
       echo '```'; printf '%s\n' "$SK_QUOTA" | cut -c1-200; echo '```'
       continue
     fi
@@ -915,41 +937,57 @@ else
       echo '```'
       continue
     fi
-    # One row per published artifact (wheel), so collapse to the worst per package.
-    # Socket answers an unknown name with a row whose score is null (alert
-    # "notFound"); drop those here so they surface as "unknown to Socket" below.
+    # One row per published artifact (wheel), so collapse to one entry per package.
+    # Every row Socket returns is kept, scored or not, so a HIGH/CRITICAL alert on an
+    # unscored artifact still counts. A package is SCORED if any row has a numeric
+    # supplyChain score; otherwise its alerts say why:
+    #   pendingScan → Socket has not analysed it yet (Paperclip 2026-12-18: all 189
+    #                 came back this way, and before v2.1.2 read as "unknown").
+    #   notFound    → not on the public registry: private, typo, dependency confusion.
+    #   neither     → Socket answered without a score: engine failure.
     # Socket splits a scoped npm name: @types/node comes back as namespace "@types" +
     # name "node". Rebuild the full name, or every @scope/ package reads as unknown.
     # Match key per ecosystem: npm names are exact (lowercased; foo.bar != foo-bar),
     # PyPI collapses runs of - _ . (PEP 503). The requested list uses the same key below.
     if ! SK_SUM=$(jq -rs --arg eco "$SK_ECO" '[.[].data[]
-        | select((.score.supplyChain | type) == "number" and (.name | type == "string") and .name != "")
+        | select((.name | type == "string") and .name != "")
+        | .al = (.alerts // [] | if type == "array" then . else error("alerts is not a list") end)
         | .fn = (if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end)
         | .k = (.fn | ascii_downcase | if $eco == "npm" then . else gsub("[-_.]+"; "-") end)]
-      | group_by(.k) | map({
-        n: .[0].fn, k: .[0].k, v: .[0].version, sc: (map(.score.supplyChain // 0) | min),
-        hi: (map(.alerts[]? | select(.severity == "critical" or .severity == "high") | .type) | unique)})' "$SK_TMP/$SK_ECO.json"); then
+      | group_by(.k) | map(
+          (map(select((.score.supplyChain | type) == "number"))) as $s
+        | (map(.al[].type)) as $t
+        | { n: .[0].fn, k: .[0].k, v: ($s[0].version // .[0].version // "?"),
+            sc: (if ($s | length) > 0 then ($s | map(.score.supplyChain) | min) else null end),
+            st: (if ($s | length) > 0 then "scored" elif ($t | index("pendingScan")) then "pending"
+                 elif ($t | index("notFound")) then "notfound" else "noscore" end),
+            hi: (map(.al[] | select(.severity == "critical" or .severity == "high") | .type) | unique) })' "$SK_TMP/$SK_ECO.json"); then
       gap "could not read socket results for $SK_ECO"
       echo "**⚠ ENGINE ERROR — socket results for $SK_ECO did not parse. UNKNOWN, not clean.**"
       continue
     fi
-    SK_GOT=$(printf '%s' "$SK_SUM" | jq 'length')
-    # Socket scoring NONE of a list is an engine failure (quota, outage, auth), not
-    # proof that every package is private. Don't list them as dependency-confusion targets.
-    if [[ "$SK_GOT" -eq 0 ]]; then
-      gap "socket scored 0 of $SK_N $SK_ECO package(s) — engine failure"
-      echo "**⚠ ENGINE ERROR — Socket scored 0 of $SK_N $SK_ECO package(s). Likely quota or outage; check"
-      echo "\`socket organization quota\` and re-run. UNKNOWN, not clean.**"
-      echo '```'; tail -3 "$SK_TMP/$SK_ECO.err" 2>/dev/null | cut -c1-200; echo '```'
-      continue
+    SK_GOT=$(printf '%s' "$SK_SUM" | jq '[.[] | select(.st == "scored")] | length')
+    echo "$SK_ECO: $SK_N requested, $SK_GOT scored (latest release of each)  |  lowest supply-chain score: $(printf '%s' "$SK_SUM" | jq -r '[.[] | select(.sc != null)] | if length == 0 then "n/a" else (min_by(.sc) | "\(.sc) (\(.n))") end')"
+    SK_PEND=$(printf '%s' "$SK_SUM" | jq -r '.[] | select(.st == "pending") | .n')
+    if [[ -n "$SK_PEND" ]]; then
+      gap "$(printf '%s\n' "$SK_PEND" | grep -c .) $SK_ECO package(s) not yet analysed by Socket (pendingScan)"
+      echo "**⚠ Socket has not finished analysing $(printf '%s\n' "$SK_PEND" | grep -c .) package(s) (pendingScan). NOT checked. Re-run in a few"
+      echo "minutes (each re-run costs quota again).**"
+      echo '```'; printf '%s\n' "$SK_PEND" | head -10; echo '```'
     fi
-    echo "$SK_ECO: $SK_N requested, $SK_GOT scored (latest release of each)  |  lowest supply-chain score: $(printf '%s' "$SK_SUM" | jq -r 'if length == 0 then "n/a" else (min_by(.sc) | "\(.sc) (\(.n))") end')"
-    # A name Socket has never seen is not on the public registry: private, a typo,
-    # or a dependency-confusion target. Unknown either way.
+    # Requested names Socket returned no row for at all, plus rows with no score and
+    # no reason: the engine did not answer for these. Unknown, not "not on registry".
     if [[ "$SK_ECO" == npm ]]; then SK_KEY_SED='s/x/x/'; else SK_KEY_SED='s/[-_.]+/-/g'; fi
-    SK_MISS=$(comm -23 \
+    SK_NOANS=$( { comm -23 \
       <(tr 'A-Z' 'a-z' < "$SK_TMP/$SK_ECO.names" | sed -E "$SK_KEY_SED" | sort -u) \
-      <(printf '%s' "$SK_SUM" | jq -r '.[].k' | sort -u))
+      <(printf '%s' "$SK_SUM" | jq -r '.[].k' | sort -u)
+      printf '%s' "$SK_SUM" | jq -r '.[] | select(.st == "noscore") | .k'; } | sort -u)
+    if [[ -n "$SK_NOANS" ]]; then
+      gap "socket gave no score for $(printf '%s\n' "$SK_NOANS" | grep -c .) $SK_ECO package(s)"
+      echo "**⚠ ENGINE ERROR — Socket gave no score and no reason for these. UNKNOWN, not clean:**"
+      echo '```'; printf '%s\n' "$SK_NOANS" | head -20; echo '```'
+    fi
+    SK_MISS=$(printf '%s' "$SK_SUM" | jq -r '.[] | select(.st == "notfound") | .n')
     if [[ -n "$SK_MISS" ]]; then
       gap "$(printf '%s\n' "$SK_MISS" | grep -c .) $SK_ECO package(s) unknown to Socket"
       echo "**⚠ Not found on the public registry — private, misspelled, or a dependency-confusion target:**"
