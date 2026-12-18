@@ -2,6 +2,16 @@
 
 Every change, why it was made, and what it breaks. Newest first.
 
+## 2026-12-18 (Claude Code) — v2.1.2
+
+- **Fix, Tier 1c (false clean):** gitleaks wrote its report to `/dev/stdout`. gitleaks 8.30.1 cannot open it inside `$(...)` on macOS, exits `1` (its "leaks found" code) with empty output, and the script read that as "clean". Found by Codex 2026-12-17 (52 hidden matches across 4 repos), reproduced on `paperclipai/paperclip` (385 hidden). The report now goes to a private `mktemp` file (mode 600, deleted after parsing). Only a parseable JSON array whose count agrees with the exit code counts; empty, unparseable, rc>1, or rc 1 with zero findings is ENGINE ERROR (exit `3`), with gitleaks' last stderr lines shown.
+- **Fix, Tier 2c (misreport):** Socket HTTP 429 ("Insufficient quota… Requires 100") was reported as "N npm package(s) unknown to Socket" listed as dependency-confusion targets (Paperclip: 189 of 189). 429/quota text in Socket's JSON or stderr now reports **quota exhausted** (ENGINE ERROR, exit `3`). Socket scoring 0 of N packages with no error text is also ENGINE ERROR, not N unknowns.
+- Banner and `SBP_VERSION` bumped to 2.1.2 (banner still said 2.1.0 after the 2.1.1 release).
+- **Codex review (same day), fixed:** gitleaks output must be exactly one JSON array (two documents gave a multiline count that fell through to "clean"); gitleaks runs with `--redact` and an EXIT trap removes the temp report if the scan is interrupted; Socket rows count as scored only with a numeric `score.supplyChain` (a `{}` score no longer counts); unchecked `mktemp -d` in Tier 2c now records a gap; quota detection reads only stderr and non-ok results, never package data.
+- **Codex review, not fixed (logged in STATUS):** when SOME of a batch scores, names with no row at all are still listed "unknown to Socket" instead of requiring an explicit `notFound`; and a list where every package is genuinely `notFound` now reads ENGINE ERROR (still exit `3`, fail-closed).
+- New regression test `tests/engine-failures.sh` + CI job: stub engines, 9 cases (both bugs, malformed output, and a healthy run that must not false-alarm), each asserting its own gap line. Pre-fix script fails 6 of 9; fixed script passes all. No network, no Socket quota.
+- Reports made before this date with gitleaks "clean" or a long "unknown to Socket" list should be re-scanned.
+
 ## 2026-12-12 (Claude Code)
 
 - **Fix, Tier 2c:** every scoped npm package (`@types/node`, `@modelcontextprotocol/sdk`…) was reported "unknown to Socket", forcing a false exit `3`. Socket returns the scope in `namespace` and the rest in `name`; the script compared only `name`. It now rebuilds `namespace/name`. Found scanning `infranodus/mcp-server-infranodus` (10 false unknowns; 18/18 scored after the fix).

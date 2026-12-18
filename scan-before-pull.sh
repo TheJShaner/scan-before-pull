@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scan-before-pull v2.1.0 — tiered pre-install scanner for AI agent skills and repos.
+# scan-before-pull v2.1.2 — tiered pre-install scanner for AI agent skills and repos.
 #
 # Thesis: run cheap checks always, expensive ones only when the cheap ones flag or
 # disagree. Two independent static engines agreeing costs nothing and is a stronger
@@ -112,7 +112,7 @@ V_SKILLSPECTOR="$(ver_of skillspector)"
 V_GITLEAKS="$(ver_of gitleaks)"
 V_TRIVY="$(ver_of trivy)"
 V_SOCKET="$(need socket && ver_of socket || printf absent)"
-SBP_VERSION="2.1.0"
+SBP_VERSION="2.1.2"
 
 ################################################################################
 # --check-engines — are the rulesets current?
@@ -617,13 +617,30 @@ GL_BASELINE_NOTE=""
 if [[ -e "$DEST/.gitleaks.toml" || -e "$DEST/.gitleaksignore" ]]; then
   GL_BASELINE_NOTE="repo ships its own gitleaks config/ignore — overridden, and that is itself worth a look"
 fi
-GL_JSON=$(gitleaks detect --source "$DEST" --no-git --ignore-gitleaks-allow \
-          --report-format json --report-path /dev/stdout 2>/dev/null); GL_RC=$?
-if [[ "$GL_RC" -gt 1 && -z "$GL_JSON" ]]; then
-  gap "gitleaks failed to run (rc=$GL_RC)"
-  echo "**⚠ ENGINE ERROR — gitleaks did not run. UNKNOWN, not clean.**"
+# Report goes to a private temp FILE, never /dev/stdout: gitleaks 8.30.1 cannot open
+# /dev/stdout inside $(...) on macOS, exits 1 (its "leaks found" code) with empty
+# output, and before v2.1.2 that read as "clean" (found 2026-12-17: Paperclip, 385
+# hidden matches). mktemp creates the file mode 600, --redact keeps secret values out
+# of it, and the EXIT trap removes it even if the scan is interrupted.
+GL_JSON=""; GL_ERR=""; GL_RC=99
+if GL_REPORT="$(mktemp "${TMPDIR:-/tmp}/sbp-gitleaks.XXXXXX")"; then
+  trap 'rm -f "$GL_REPORT"' EXIT
+  GL_ERR=$(gitleaks detect --source "$DEST" --no-git --ignore-gitleaks-allow --redact \
+            --report-format json --report-path "$GL_REPORT" 2>&1 >/dev/null); GL_RC=$?
+  GL_JSON=$(cat "$GL_REPORT" 2>/dev/null); rm -f "$GL_REPORT"; trap - EXIT
 else
-  GL_N=$(printf '%s' "$GL_JSON" | jq 'length' 2>/dev/null || echo 0)
+  GL_ERR="could not create a private temp file for the gitleaks report"
+fi
+# Only exactly ONE parseable JSON array counts as a result. rc 0 must mean zero
+# findings and rc 1 must mean at least one; anything else (empty, garbage, several
+# documents, rc>1, rc 1 with an empty array) is UNKNOWN, never clean.
+GL_N=$(printf '%s' "$GL_JSON" | jq -se 'if length == 1 and (.[0] | type) == "array" then .[0] | length else error end' 2>/dev/null) || GL_N=""
+[[ "$GL_N" =~ ^[0-9]+$ ]] || GL_N=""
+if [[ -z "$GL_N" || "$GL_RC" -gt 1 || ( "$GL_RC" -eq 1 && "$GL_N" -eq 0 ) || ( "$GL_RC" -eq 0 && "$GL_N" -gt 0 ) ]]; then
+  gap "gitleaks returned no usable report (rc=$GL_RC)"
+  echo "**⚠ ENGINE ERROR — gitleaks returned no usable report (rc=$GL_RC). UNKNOWN, not clean.**"
+  [[ -n "$GL_ERR" ]] && { echo '```'; printf '%s\n' "$GL_ERR" | sed -E $'s/\x1b\\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' | tail -3 | cut -c1-200; echo '```'; }
+else
   if [[ "${GL_N:-0}" -gt 0 ]]; then
     FAIL=1; TIER1_CLEAN=0
     echo '```'
@@ -848,7 +865,12 @@ elif ! need socket; then
   echo "**⚠ SKIPPED — socket is not on PATH. UNKNOWN, not clean.**"
   echo "Install: \`npm install -g socket\`, then \`socket login\` (free plan works)."
 else
-  SK_TMP="$(mktemp -d)"
+  if ! SK_TMP="$(mktemp -d)"; then
+    gap "could not create a temp dir — Socket check did not run"
+    echo "**⚠ ENGINE ERROR — no temp dir, Socket check did not run. UNKNOWN, not clean.**"
+    SK_TMP=""
+  fi
+  [[ -n "$SK_TMP" ]] && {
   SK_NAME_RE='^(@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*$'
   SK_BADNAMES=$(cut -d: -f2- "$DEPLIST" | grep -vE "$SK_NAME_RE" || true)
   if [[ -n "$SK_BADNAMES" ]]; then
@@ -860,8 +882,27 @@ else
     grep "^$SK_ECO:" "$DEPLIST" | cut -d: -f2- | grep -E "$SK_NAME_RE" > "$SK_TMP/$SK_ECO.names" || true
     [[ -s "$SK_TMP/$SK_ECO.names" ]] || continue
     SK_N=$(grep -c . "$SK_TMP/$SK_ECO.names")
-    if ! (cd "$SK_TMP" && xargs -n 100 socket package shallow "$SK_ECO" --json --no-banner --no-spinner \
-            < "$SK_ECO.names" > "$SK_ECO.json" 2> "$SK_ECO.err") \
+    SK_OK=1
+    (cd "$SK_TMP" && xargs -n 100 socket package shallow "$SK_ECO" --json --no-banner --no-spinner \
+        < "$SK_ECO.names" > "$SK_ECO.json" 2> "$SK_ECO.err") || SK_OK=0
+    # Quota exhaustion (HTTP 429, "Insufficient quota ... Requires 100") can surface in
+    # the JSON body, on stderr, or as rows with no score. Before v2.1.2 the last case
+    # read as "N packages unknown to Socket" (found 2026-12-18 on Paperclip: 189 of
+    # 189). Name it for what it is: the engine did not answer.
+    # Search only error text (stderr and non-ok results), never package data, so a
+    # package whose metadata happens to say "429" cannot fake a quota error.
+    SK_QUOTA=$( { cat "$SK_TMP/$SK_ECO.err" 2>/dev/null
+                  jq -rs '.[] | select(.ok != true) | (.message // empty), (.cause // empty)' "$SK_TMP/$SK_ECO.json" 2>/dev/null; } \
+      | grep -oiE '\(429\)|insufficient quota[^")]*' | head -2 | tr '\n' ' ')
+    if [[ -n "$SK_QUOTA" ]]; then
+      gap "socket quota exhausted on the $SK_ECO dependency list (HTTP 429)"
+      echo "**⚠ ENGINE ERROR — Socket quota exhausted (HTTP 429). $SK_N $SK_ECO package(s) NOT checked. UNKNOWN, not clean.**"
+      echo "Each lookup batch costs 100 quota units; check with \`socket organization quota\`, wait for the"
+      echo "quota to refill, then re-run."
+      echo '```'; printf '%s\n' "$SK_QUOTA" | cut -c1-200; echo '```'
+      continue
+    fi
+    if [[ "$SK_OK" -eq 0 ]] \
        || ! jq -es 'length > 0 and all(.[]; .ok == true and (.data | type == "array"))' "$SK_TMP/$SK_ECO.json" >/dev/null 2>&1; then
       gap "socket failed on the $SK_ECO dependency list"
       echo "**⚠ ENGINE ERROR — socket did not return results for $SK_ECO. UNKNOWN, not clean.**"
@@ -882,7 +923,7 @@ else
     # Match key per ecosystem: npm names are exact (lowercased; foo.bar != foo-bar),
     # PyPI collapses runs of - _ . (PEP 503). The requested list uses the same key below.
     if ! SK_SUM=$(jq -rs --arg eco "$SK_ECO" '[.[].data[]
-        | select(.score != null and (.name | type == "string") and .name != "")
+        | select((.score.supplyChain | type) == "number" and (.name | type == "string") and .name != "")
         | .fn = (if (.namespace // "") != "" then "\(.namespace)/\(.name)" else .name end)
         | .k = (.fn | ascii_downcase | if $eco == "npm" then . else gsub("[-_.]+"; "-") end)]
       | group_by(.k) | map({
@@ -893,6 +934,15 @@ else
       continue
     fi
     SK_GOT=$(printf '%s' "$SK_SUM" | jq 'length')
+    # Socket scoring NONE of a list is an engine failure (quota, outage, auth), not
+    # proof that every package is private. Don't list them as dependency-confusion targets.
+    if [[ "$SK_GOT" -eq 0 ]]; then
+      gap "socket scored 0 of $SK_N $SK_ECO package(s) — engine failure"
+      echo "**⚠ ENGINE ERROR — Socket scored 0 of $SK_N $SK_ECO package(s). Likely quota or outage; check"
+      echo "\`socket organization quota\` and re-run. UNKNOWN, not clean.**"
+      echo '```'; tail -3 "$SK_TMP/$SK_ECO.err" 2>/dev/null | cut -c1-200; echo '```'
+      continue
+    fi
     echo "$SK_ECO: $SK_N requested, $SK_GOT scored (latest release of each)  |  lowest supply-chain score: $(printf '%s' "$SK_SUM" | jq -r 'if length == 0 then "n/a" else (min_by(.sc) | "\(.sc) (\(.n))") end')"
     # A name Socket has never seen is not on the public registry: private, a typo,
     # or a dependency-confusion target. Unknown either way.
@@ -915,6 +965,7 @@ else
     fi
   done
   rm -rf "$SK_TMP"
+  }
 fi
 
 ########################################

@@ -42,6 +42,14 @@ jobs:
             echo "FAIL: missing the refusal message"; exit 1; }
           echo "OK: fails closed"
 
+  engine-failures:
+    name: quiet engine failures never read as clean
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stub engines fail the ways real ones did (gitleaks empty report, Socket 429)
+        run: bash tests/engine-failures.sh
+
   integration:
     name: scans fixtures correctly
     runs-on: ubuntu-latest
