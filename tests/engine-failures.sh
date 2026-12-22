@@ -61,7 +61,31 @@ case \"\$SK_MODE\" in
   bad-score)   echo '{\"ok\":true,\"data\":[{$LP,\"score\":{}},{$TN,\"score\":{}}]}'; exit 0 ;;
   hi-unscored) echo '{\"ok\":true,\"data\":[{$LP,$OK1},{$LP,\"score\":null,\"alerts\":[{\"type\":\"malware\",\"severity\":\"critical\"}]},{$TN,$OK1}]}'; exit 0 ;;
   healthy)     echo '{\"ok\":true,\"data\":[{$LP,$OK1},{$TN,$OK1}]}'; exit 0 ;;
+  per-name|quota-after-1)
+    # Answers per requested name, like the real API: a request with more than 20
+    # names comes back all pendingScan (measured 2026-12-22). quota-after-1 refuses
+    # every request after the first with the real 429 text.
+    shift 3; names=(); for a in \"\$@\"; do [[ \"\$a\" == --* ]] || names+=(\"\$a\"); done
+    n=\$(( \$(cat \"\$SK_CALLS\" 2>/dev/null || echo 0) + 1 )); echo \"\$n\" > \"\$SK_CALLS\"
+    echo \"\${#names[@]}\" >> \"\$SK_CALLS.sizes\"
+    if [[ \"\$SK_MODE\" == quota-after-1 && \$n -gt 1 ]]; then echo '{\"ok\":false,\"message\":\"Socket API error\",\"cause\":\"$Q\"}'; exit 1; fi
+    rows=''; for nm in \"\${names[@]}\"; do
+      if [[ \${#names[@]} -gt 20 ]]; then r=\"{\\\"name\\\":\\\"\$nm\\\",\\\"score\\\":null,\\\"alerts\\\":[{\\\"type\\\":\\\"pendingScan\\\",\\\"severity\\\":\\\"middle\\\"}]}\"
+      else r=\"{\\\"name\\\":\\\"\$nm\\\",\\\"version\\\":\\\"1.0.0\\\",\\\"score\\\":{\\\"supplyChain\\\":0.9},\\\"alerts\\\":[]}\"; fi
+      rows=\"\${rows:+\$rows,}\$r\"; done
+    echo \"{\\\"ok\\\":true,\\\"data\\\":[\$rows]}\"; exit 0 ;;
 esac"
+
+# A truncated names-file write (disk full, I/O error): the real grep, except that the
+# one call writing the Socket name list keeps only its first line.
+REAL_GREP="$(command -v grep)"
+stub grep "
+if [[ -n \"\${SHORT_NAMES:-}\" && \$# -eq 2 && \"\$1\" == -E && \"\$2\" == '^(@['* ]]; then \"$REAL_GREP\" \"\$@\" | head -1; exit 0; fi
+exec \"$REAL_GREP\" \"\$@\""
+# A repo with 25 npm dependencies: more than one 20-name batch.
+BIG="$WORK/big-npm"; mkdir -p "$BIG"
+{ printf '{"name":"big","dependencies":{'; for i in $(seq 1 25); do printf '%s"pkg-%02d":"1.0.0"' "$([[ $i -gt 1 ]] && echo ,)" "$i"; done; printf '}}\n'; } > "$BIG/package.json"
+export SK_CALLS="$WORK/sk-calls"
 
 FAILS=0
 fail() { echo "FAIL [$1]: $2"; FAILS=$((FAILS+1)); }
@@ -105,6 +129,20 @@ run sk-bad-score   clean bad-score   && expect sk-bad-score   "Tier 2c" 'no scor
 run sk-hi-unscored clean hi-unscored && expect sk-hi-unscored "Tier 2c" 'left-pad@1.3.0 .*malware' 'ENGINE ERROR|Not found' "$NOGAP"
 run healthy        clean healthy     && expect healthy        "Tier 2c" '2 requested, 2 scored' 'ENGINE ERROR|Not found' "$NOGAP" \
   && expect healthy-1c "Tier 1c" '^clean$' 'ENGINE ERROR'
+
+sizes() { tr '\n' ' ' < "$SK_CALLS.sizes" 2>/dev/null; }
+rm -f "$SK_CALLS"*; run sk-batched clean per-name "$BIG" && expect sk-batched "Tier 2c" '25 requested, 25 scored' 'ENGINE ERROR|pendingScan|not finished' "$NOGAP" \
+  && { [[ "$(sizes)" == "20 5 " ]] && echo "ok   [sk-batched-sizes]" || fail sk-batched-sizes "request sizes '$(sizes)', want '20 5'"; }
+# Proves the stub models the bug: one 100-name request comes back all pending.
+rm -f "$SK_CALLS"*; SBP_SOCKET_BATCH=100 run sk-one-big-batch clean per-name "$BIG" \
+  && expect sk-one-big-batch "Tier 2c" 'not finished analysing 25' 'Not found' '25 npm package\(s\) not yet analysed'
+rm -f "$SK_CALLS"*; run sk-quota-partial clean quota-after-1 "$BIG" \
+  && expect sk-quota-partial "Tier 2c" '25 requested, 20 scored' 'Not found|no score and no reason' '5 npm package\(s\) not checked \(Socket refused' \
+  && expect sk-quota-partial-gap "Tier 2c" 'hourly quota spent' 'Not found' 'socket quota exhausted' \
+  && { [[ "$(section "Tier 2c" | grep -xE 'pkg-[0-9]+' | tr '\n' ' ')" == "pkg-21 pkg-22 pkg-23 pkg-24 pkg-25 " ]] && echo "ok   [sk-quota-partial-names]" \
+       || fail sk-quota-partial-names "unchecked list is not exactly pkg-21..25"; }
+rm -f "$SK_CALLS"*; SHORT_NAMES=1 run sk-short-names clean per-name "$BIG" \
+  && expect sk-short-names "Tier 2c" 'could not write the npm name list \(25 expected, 1 written\)' 'scored' 'could not prepare the npm name list'
 
 if [[ -n "$REAL_GL" ]]; then
   # A repo that tries to silence the real gitleaks. The key is assembled at runtime

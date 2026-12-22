@@ -36,6 +36,7 @@
 #   SBP_SKILL_DIRS   colon-separated dirs for --installed
 #                    (default: ~/.claude/skills:~/.agents/skills)
 #   SBP_OUTPUT_DIR   where reports are written (default: alongside the target)
+#   SBP_SOCKET_BATCH packages per Socket request (default 20; 50+ come back unscored)
 #
 # Exit codes:
 #   0  clean
@@ -893,6 +894,8 @@ else
     SK_TMP=""
   fi
   [[ -n "$SK_TMP" ]] && {
+  SK_BATCH="${SBP_SOCKET_BATCH:-20}"
+  [[ "$SK_BATCH" =~ ^[1-9][0-9]*$ ]] || SK_BATCH=20
   SK_NAME_RE='^(@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*$'
   SK_BADNAMES=$(cut -d: -f2- "$DEPLIST" | grep -vE "$SK_NAME_RE" || true)
   if [[ -n "$SK_BADNAMES" ]]; then
@@ -900,12 +903,34 @@ else
     echo "**⚠ Not a plain package name — NOT checked (read the manifest by hand):**"
     echo '```'; printf '%s\n' "$SK_BADNAMES" | head -20 | cut -c1-120; echo '```'
   fi
-  for SK_ECO in npm pypi; do
-    grep "^$SK_ECO:" "$DEPLIST" | cut -d: -f2- | grep -E "$SK_NAME_RE" > "$SK_TMP/$SK_ECO.names" || true
-    [[ -s "$SK_TMP/$SK_ECO.names" ]] || continue
-    SK_N=$(grep -c . "$SK_TMP/$SK_ECO.names")
+  if ! [[ -r "$DEPLIST" ]]; then
+    gap "dependency list unreadable — Socket check did not run"
+    echo "**⚠ ENGINE ERROR — cannot read the dependency list. Socket check did not run. UNKNOWN, not clean.**"
+  fi
+  [[ -r "$DEPLIST" ]] && for SK_ECO in npm pypi; do
+    # The names file is written, then re-counted against the dependency list: a
+    # failed or short write must not quietly drop packages from the check.
+    SK_WANT=$(grep "^$SK_ECO:" "$DEPLIST" | cut -d: -f2- | grep -cE "$SK_NAME_RE")
+    SK_HAVE=""
+    if grep "^$SK_ECO:" "$DEPLIST" | cut -d: -f2- | grep -E "$SK_NAME_RE" > "$SK_TMP/$SK_ECO.names" \
+       || [[ -f "$SK_TMP/$SK_ECO.names" && ! -s "$SK_TMP/$SK_ECO.names" ]]; then
+      SK_HAVE=$(wc -l < "$SK_TMP/$SK_ECO.names" 2>/dev/null | tr -d ' ')
+    fi
+    if ! [[ "$SK_WANT" =~ ^[0-9]+$ && "$SK_HAVE" =~ ^[0-9]+$ && "$SK_HAVE" -eq "$SK_WANT" ]]; then
+      gap "could not prepare the $SK_ECO name list for Socket"
+      echo "**⚠ ENGINE ERROR — could not write the $SK_ECO name list (${SK_WANT:-?} expected, ${SK_HAVE:-none} written). Socket check did not run. UNKNOWN, not clean.**"
+      continue
+    fi
+    [[ "$SK_WANT" -gt 0 ]] || continue
+    SK_N="$SK_WANT"
     SK_OK=1
-    (cd "$SK_TMP" && xargs -n 100 socket package shallow "$SK_ECO" --json --no-banner --no-spinner \
+    # Batches of $SK_BATCH (default 20). Socket answers a large batch with every
+    # package "pendingScan" (null score) while answering the same names in small
+    # batches normally: proven 2026-12-22 on Voicebox, same minute, same names:
+    # 71 or 50 per request → all pendingScan; 20, 5 or 1 per request → all scored.
+    # The cut-off lies between 21 and 50. Each request costs 100 quota units
+    # whatever its size, so smaller batches cost more quota.
+    (cd "$SK_TMP" && xargs -n "$SK_BATCH" socket package shallow "$SK_ECO" --json --no-banner --no-spinner \
         < "$SK_ECO.names" > "$SK_ECO.json" 2> "$SK_ECO.err") || SK_OK=0
     # Quota exhaustion (HTTP 429, "Insufficient quota ... Requires 100") can surface in
     # the JSON body, on stderr, or as rows with no score. Before v2.1.2 the last case
@@ -916,13 +941,18 @@ else
     SK_QUOTA=$( { cat "$SK_TMP/$SK_ECO.err" 2>/dev/null
                   jq -rs '.[] | select(.ok != true) | (.message // empty), (.cause // empty)' "$SK_TMP/$SK_ECO.json" 2>/dev/null; } \
       | grep -oiE '\(429\)|HTTP[/ 0-9.]*429|429 Too Many Requests|insufficient quota[^")]*' | head -2 | tr '\n' ' ')
+    # Batches that came back ok are still used when later ones hit the quota; the
+    # names they did not cover are listed below as NOT checked.
+    SK_PARTIAL=0
     if [[ -n "$SK_QUOTA" ]]; then
       gap "socket quota exhausted on the $SK_ECO dependency list (HTTP 429) — wait an hour and re-run"
-      echo "**⚠ ENGINE ERROR — Socket hourly quota spent (HTTP 429). $SK_N $SK_ECO package(s) NOT checked. UNKNOWN, not clean.**"
-      echo "Wait an hour and re-run. The free plan refills 500 units an hour (1,000 scans a month); each batch of"
-      echo "up to 100 packages costs 100. Check with \`socket organization quota\`."
+      echo "**⚠ ENGINE ERROR — Socket hourly quota spent (HTTP 429). $SK_ECO packages in the refused batches NOT checked. UNKNOWN, not clean.**"
+      echo "Wait an hour and re-run. The free plan refills 500 units an hour (1,000 scans a month); each request"
+      echo "of up to $SK_BATCH packages costs 100. Check with \`socket organization quota\`."
       echo '```'; printf '%s\n' "$SK_QUOTA" | cut -c1-200; echo '```'
-      continue
+      jq -cs '.[] | select(.ok == true and (.data | type == "array"))' "$SK_TMP/$SK_ECO.json" > "$SK_TMP/$SK_ECO.ok.json" 2>/dev/null || :
+      [[ -s "$SK_TMP/$SK_ECO.ok.json" ]] || continue
+      mv "$SK_TMP/$SK_ECO.ok.json" "$SK_TMP/$SK_ECO.json"; SK_PARTIAL=1; SK_OK=1
     fi
     if [[ "$SK_OK" -eq 0 ]] \
        || ! jq -es 'length > 0 and all(.[]; .ok == true and (.data | type == "array"))' "$SK_TMP/$SK_ECO.json" >/dev/null 2>&1; then
@@ -982,7 +1012,11 @@ else
       <(tr 'A-Z' 'a-z' < "$SK_TMP/$SK_ECO.names" | sed -E "$SK_KEY_SED" | sort -u) \
       <(printf '%s' "$SK_SUM" | jq -r '.[].k' | sort -u)
       printf '%s' "$SK_SUM" | jq -r '.[] | select(.st == "noscore") | .k'; } | sort -u)
-    if [[ -n "$SK_NOANS" ]]; then
+    if [[ -n "$SK_NOANS" && "$SK_PARTIAL" -eq 1 ]]; then
+      gap "$(printf '%s\n' "$SK_NOANS" | grep -c .) $SK_ECO package(s) not checked (Socket refused their batch)"
+      echo "**⚠ NOT checked — Socket refused or did not answer their batch (quota, see above). UNKNOWN, not clean:**"
+      echo '```'; printf '%s\n' "$SK_NOANS" | head -20; echo '```'
+    elif [[ -n "$SK_NOANS" ]]; then
       gap "socket gave no score for $(printf '%s\n' "$SK_NOANS" | grep -c .) $SK_ECO package(s)"
       echo "**⚠ ENGINE ERROR — Socket gave no score and no reason for these. UNKNOWN, not clean:**"
       echo '```'; printf '%s\n' "$SK_NOANS" | head -20; echo '```'

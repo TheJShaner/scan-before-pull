@@ -2,6 +2,14 @@
 
 Every change, why it was made, and what it breaks. Newest first.
 
+## 2026-12-22 (Claude Code) — Socket batching, unreleased
+
+- **Fix, Tier 2c root cause (pendingScan):** Socket answers a large batch request with every package `pendingScan` (null score), while answering the same names normally in small batches. Measured live on Voicebox's 71 npm names, same minute, same names: 71 and 50 per request → all pendingScan; 20, 5 and 1 per request → all scored (clsx and react included). The cut-off is between 21 and 50. The script sent up to 100 per request, so Voicebox (71) and Paperclip (189) came back entirely pending on 12/18–12/21. Requests are now split into batches of `SBP_SOCKET_BATCH` (default 20). **Cost:** each request costs 100 quota units whatever its size, so a 71-package repo now costs 400 units (was 100) and Paperclip (189) needs 1,000, two hours of free-plan quota.
+- **Tier 2c, quota mid-scan:** when a later batch hits HTTP 429, results from batches that answered are kept, and the packages in refused batches are listed by name as NOT checked (gap, exit `3`). Before, one 429 discarded every result for that ecosystem.
+- **Fix, Tier 2c (leftover Codex finding):** the per-ecosystem names file is re-counted against the dependency list; a failed or short write is now an ENGINE ERROR (exit `3`), never a silently skipped check. An unreadable dependency list is also a gap.
+- Tests: `tests/engine-failures.sh` grows to 22 checks. The Socket stub now answers per name like the real API (over 20 names per request → all pendingScan), plus a 25-package repo, a quota-after-first-batch run, and a truncated names-file write. The previous commit (f8a54b0) fails 5 of the new checks.
+- Codex review (`group/openai-thrifty`), fixed: unreadable dependency list skipped Socket silently; "not checked" wording blamed quota for any refused batch; exact unchecked names now asserted. Not fixed, with reason: rows with `notFound` from an ok batch while another batch 429s are real Socket answers (a 429 only on stderr with ok data was a guess, never seen live); a malformed later batch discards earlier partial results but still fails closed (exit `3`).
+
 ## 2026-12-18 (Claude Code) — v2.1.2
 
 - **Round 2 (Codex `group/openai-thrifty` review of 46eca54 + Paperclip/OpenWhispr re-scans), fixed:**
