@@ -36,7 +36,7 @@ for t in skill-scanner skillspector trivy; do stub "$t" '[[ "${1:-}" == "--versi
 
 # Like real gitleaks, findings carry the --source path as given.
 stub gitleaks '
-[[ "${1:-}" == "version" ]] && { echo "8.30.1"; exit 0; }
+[[ "${1:-}" == "--version" || "${1:-}" == "version" ]] && { echo "8.30.1"; exit 0; }
 rp=""; src=""
 while [[ $# -gt 0 ]]; do case "$1" in --report-path) rp="$2" ;; --source) src="${2%/}" ;; esac; shift; done
 case "$GL_MODE" in
@@ -89,6 +89,27 @@ export SK_CALLS="$WORK/sk-calls"
 
 FAILS=0
 fail() { echo "FAIL [$1]: $2"; FAILS=$((FAILS+1)); }
+stub curl '
+case "${!#}" in
+  https://pypi.org/pypi/cisco-ai-skill-scanner/json) echo "{\"info\":{\"version\":\"0.0.1\"}}" ;;
+  https://api.github.com/repos/gitleaks/gitleaks/releases/latest) echo "{\"tag_name\":\"v8.30.1\"}" ;;
+  https://api.github.com/repos/NVIDIA/skillspector/releases/latest|https://api.github.com/repos/aquasecurity/trivy/releases/latest) echo "{\"tag_name\":\"v0.0.1\"}" ;;
+  https://registry.npmjs.org/@socketsecurity%2fcli/latest) echo "{\"version\":\"$SOCKET_LATEST\"}" ;;
+  *) exit 1 ;;
+esac'
+check_versions() {
+  local output code
+  output="$(SOCKET_LATEST="$1" PATH="$BIN:/usr/bin:/bin" bash "$ROOT/scan-before-pull.sh" --check-engines)"
+  code=$?
+  if [[ "$code" == "$2" && "$output" == *"$BIN/socket"* && "$output" == *"$3"* ]]; then
+    echo "ok   [versions-$1]"
+  else
+    fail "versions-$1" "exit $code, expected $2: $output"
+  fi
+}
+check_versions 1.1.102 0 "All engines current"
+check_versions 1.26.0 4 "version differs"
+check_versions invalid 3 "UNKNOWN"
 run() { # $1=label $2=GL_MODE $3=SK_MODE [$4=target dir] ; sets REPORT, FLAGGED, CODE
   local target="${4:-$ROOT/tests/fixtures/scoped-npm}"
   rm -f "$WORK/out/"*

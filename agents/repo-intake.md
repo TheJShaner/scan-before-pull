@@ -29,19 +29,17 @@ install it yourself without his explicit yes.
 Required on PATH: `skill-scanner`, `skillspector`, `gitleaks`, `trivy`, `jq`, `git`.
 `socket` is not preflight-required, but without it any repo with dependencies exits `3`.
 
-Note the install locations, since they are not in every shell's default PATH:
+Use the same PATH for the weekly audit and intake scans on Apple Silicon Macs.
 
-```
-skillspector    ~/.local/bin/skillspector
-skill-scanner   /Library/Frameworks/Python.framework/Versions/3.12/bin/skill-scanner
-socket          ~/.local/bin/socket   (CLI, already logged in. NOT an MCP tool; do not report it missing)
+```bash
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+"$HOME/HQ/DEV/ACTIVE/tools/scan-before-pull/scan-before-pull.sh" --check-engines
 ```
 
-If your shell cannot see them:
-
-```
-export PATH="$HOME/.local/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:$PATH"
-```
+The wrapper lists each active executable, its upstream release endpoint and the
+suggested package manager. Use those paths even when another checkout exists.
+Review differences before upgrading. Rerun the version check and
+`bash tests/engine-failures.sh` from the wrapper directory after updates.
 
 ## Usage
 

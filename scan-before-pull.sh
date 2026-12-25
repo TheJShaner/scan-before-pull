@@ -23,7 +23,7 @@
 #   ./scan-before-pull.sh --check-engines
 #
 # Keeping the engines current:
-#   Three of the four engines are RULE-BASED (Trivy is DATABASE-based, but the same
+#   Three of the five engines are RULE-BASED (Trivy is DATABASE-based, but the same
 #   logic applies: its CVE DB is the product) — the ruleset is the product, so a
 #   stale install returns confident-clean reports against old rules. That is the
 #   same "fails toward clean" failure this tool exists to prevent. skillspector
@@ -86,7 +86,7 @@ if [[ ${#MISSING[@]} -gt 0 ]]; then
   cat <<EOF
 ✗ Missing required tools: ${MISSING[*]}
 
-  skill-scanner  pip install cisco-ai-skill-scanner
+  skill-scanner  uv tool install cisco-ai-skill-scanner
   skillspector   uv tool install git+https://github.com/NVIDIA/skillspector.git
   gitleaks       brew install gitleaks
   trivy          brew install trivy
@@ -126,50 +126,40 @@ SBP_VERSION="2.1.2"
 # lookup that fails prints UNKNOWN rather than implying current.
 ################################################################################
 if [[ "$MODE" == "check-engines" ]]; then
-  gh_latest() { # $1 = owner/repo
-    curl -fsSL --max-time 15 "https://api.github.com/repos/$1/releases/latest" 2>/dev/null \
-      | grep -oE '"tag_name"[^,]*' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1
-  }
-  pypi_latest() { # $1 = package
-    curl -fsSL --max-time 15 "https://pypi.org/pypi/$1/json" 2>/dev/null \
-      | python3 -c 'import sys,json;print(json.load(sys.stdin)["info"]["version"])' 2>/dev/null
-  }
   STALE=0
   printf '%-16s %-12s %-12s %s\n' ENGINE INSTALLED LATEST STATUS
-  printf '%s\n' "----------------------------------------------------------"
-  report_engine() { # $1=name $2=installed $3=latest
-    local st
-    # An unreadable INSTALLED version is an incomplete comparison, not a stale
-    # engine — a changed --version format would otherwise read as "update
-    # available" and the suggested update would not fix it (Codex review, P2).
-    if   [[ -z "$3" ]];            then st="UNKNOWN — upstream lookup failed"; INCOMPLETE=$((INCOMPLETE+1))
-    elif [[ "$2" == "unknown" ]];  then st="UNKNOWN — could not read installed version"; INCOMPLETE=$((INCOMPLETE+1))
-    elif [[ "$2" == "$3" ]];       then st="current"
-    else st="STALE — update available"; STALE=1
+  report_engine() {
+    local latest status
+    latest="$(curl -q -fsSL --max-time 15 "$3" 2>/dev/null |
+      jq -er '(.tag_name // .info.version // .version) | sub("^v"; "")' 2>/dev/null)" || latest=""
+    if [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      latest="?"
+      status="UNKNOWN — upstream lookup failed"
+      INCOMPLETE=$((INCOMPLETE+1))
+    elif [[ "$2" == unknown || "$2" == absent ]]; then
+      status="UNKNOWN — missing or unreadable installation"
+      INCOMPLETE=$((INCOMPLETE+1))
+    elif [[ "$2" == "$latest" ]]; then
+      status="current"
+    else
+      status="version differs"
+      STALE=1
     fi
-    printf '%-16s %-12s %-12s %s\n' "$1" "$2" "${3:-?}" "$st"
+    printf '%-16s %-12s %-12s %s\n' "$1" "$2" "$latest" "$status"
+    printf '  %s → %s\n  %s\n' "$(command -v "$1" || printf absent)" "$4" "$3"
   }
-  report_engine skill-scanner "$V_SKILLSCANNER" "$(pypi_latest cisco-ai-skill-scanner)"
-  report_engine skillspector  "$V_SKILLSPECTOR" "$(gh_latest NVIDIA/skillspector)"
-  report_engine gitleaks      "$V_GITLEAKS"     "$(gh_latest gitleaks/gitleaks)"
-  report_engine trivy         "$V_TRIVY"        "$(gh_latest aquasecurity/trivy)"
-  echo ""
-  # INCOMPLETE outranks STALE: an unknown engine must not be reported as merely
-  # "update available", or automation leaves the unknown one unresolved (Codex
-  # review, P2). Exit 3 is the documented incomplete result.
+  report_engine skill-scanner "$V_SKILLSCANNER" https://pypi.org/pypi/cisco-ai-skill-scanner/json "uv · cisco-ai-skill-scanner"
+  report_engine skillspector "$V_SKILLSPECTOR" https://api.github.com/repos/NVIDIA/skillspector/releases/latest "uv · NVIDIA/skillspector"
+  report_engine gitleaks "$V_GITLEAKS" https://api.github.com/repos/gitleaks/gitleaks/releases/latest "Homebrew · gitleaks"
+  report_engine trivy "$V_TRIVY" https://api.github.com/repos/aquasecurity/trivy/releases/latest "Homebrew · trivy"
+  report_engine socket "$V_SOCKET" https://registry.npmjs.org/@socketsecurity%2fcli/latest "npm · @socketsecurity/cli"
   if [[ "$INCOMPLETE" -gt 0 ]]; then
     echo "One or more engines could not be compared — treat this as INCOMPLETE, not current."
-    [[ "$STALE" -eq 1 ]] && echo "(At least one other engine is also behind — see STALE rows above.)"
+    [[ "$STALE" -eq 1 ]] && echo "Other versions also differ."
     exit 3
   fi
   if [[ "$STALE" -eq 1 ]]; then
-    cat <<'EOF'
-Update the stale ones:
-  skill-scanner  pip install --upgrade cisco-ai-skill-scanner
-  skillspector   uv tool install --force git+https://github.com/NVIDIA/skillspector.git
-  gitleaks       brew upgrade gitleaks
-  trivy          brew upgrade trivy
-EOF
+    echo "Review differing versions before updating. No packages changed."
     exit 4
   fi
   echo "All engines current."

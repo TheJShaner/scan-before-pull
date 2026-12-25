@@ -86,8 +86,8 @@ corroboration; when they disagree you have a specific, cheap question to escalat
 
 ### Keeping them current — the ruleset IS the product
 
-Three of the four engines are **rule-based**, and the fourth (Trivy) is only as good as its CVE database. A stale install does not fail loudly; it
-returns confident-clean reports against last season's rules. That is the same *fails
+Three engines use local rules. Trivy also needs a current CVE database and Socket uses a remote service. A stale install can
+return confident-clean reports against last season's rules. That is the same *fails
 toward clean* failure this tool exists to prevent, arriving through the back door.
 
 This is not theoretical. SkillSpector shipped **four releases in eight days**:
@@ -105,24 +105,20 @@ Two mitigations, both added 2026-08-24:
 
 - **Every report stamps the engine versions it ran**, so an old report is
   self-evidently old rather than indistinguishable from a fresh one.
-- **`--check-engines`** compares installed versions against PyPI and GitHub. Exit `4`
-  if anything is behind, `3` if a lookup fails — a failed lookup never reports
-  "current." It is network-dependent, so it is opt-in rather than run on every scan.
-
-```
-$ ./scan-before-pull.sh --check-engines
-ENGINE           INSTALLED    LATEST       STATUS
-----------------------------------------------------------
-skill-scanner    2.0.13       2.0.13       current
-skillspector     2.9.6        2.9.6        current
-gitleaks         8.30.1       8.30.1       current
-trivy            0.76.1       0.76.1       current
-```
+- **`--check-engines`** lists the active PATH entry, suggested package manager,
+  release endpoint and version comparison for all five engines. The five
+  `report_engine` calls in `scan-before-pull.sh` own the source list.
+  Schedule this weekly with the same PATH used for scans. It checks PyPI,
+  GitHub and npm without installing packages or submitting dependencies.
+  Exit 0 means all match, 1 means missing prerequisites, 3 means incomplete
+  and 4 means versions differ. Review releases before upgrading. Verify with
+  `bash tests/engine-failures.sh` and repeat the check. Use `trivy version`
+  separately to inspect the vulnerability database date.
 
 ## Install
 
 ```bash
-pip install cisco-ai-skill-scanner
+uv tool install cisco-ai-skill-scanner
 uv tool install git+https://github.com/NVIDIA/skillspector.git
 brew install gitleaks trivy jq
 
@@ -311,7 +307,7 @@ tooling, audit your error paths for which direction they fail in.
 |---|---|---|
 | Exit `1`, "Refusing to run a partial scan" | an engine is missing (v2.0.0 added `trivy`) | install what it lists; the script will not guess |
 | Exit `3` on a repo that looked fine | a check could not run — engine error, unparseable manifest, unreadable file | read the "Scan incomplete" section at the bottom of the report |
-| Exit `3`, Tier 2c "socket is not on PATH" | Socket CLI missing | `npm install -g socket`, then `socket login` |
+| Exit `3`, Tier 2c "socket is not on PATH" | Socket CLI missing | `npm install -g --prefix ~/.local @socketsecurity/cli`, then `socket login` |
 | Exit `3`, Tier 2c "socket did not return results" with `429` | free-plan API quota used up (each lookup costs 100 units) | wait, check `socket organization quota`, re-run |
 | Exit `3`, Tier 2c "unknown to Socket" | a declared package is not on the public registry | private package, typo, or dependency-confusion target — read the manifest |
 | Exit `3`, Tier 2b "trivy did not run" | first Trivy run offline, or DB download blocked | run once with network; Trivy caches the DB in `~/Library/Caches/trivy` (macOS) |
