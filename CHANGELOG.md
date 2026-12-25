@@ -2,6 +2,10 @@
 
 Every change, why it was made, and what it breaks. Newest first.
 
+## 2026-12-25 · codex · Scanner version checks (b46470d)
+
+- Included the scoped Socket CLI registry and active executable paths in the weekly check. Missing Socket or malformed release data returns 3. Updated the linked intake instructions and added offline regression coverage.
+
 ## 2026-12-22 (Claude Code) — Socket batching, unreleased
 
 - **Fix, Tier 2c root cause (pendingScan):** Socket answers a large batch request with every package `pendingScan` (null score), while answering the same names normally in small batches. Measured live on Voicebox's 71 npm names, same minute, same names: 71 and 50 per request → all pendingScan; 20, 5 and 1 per request → all scored (clsx and react included). The cut-off is between 21 and 50. The script sent up to 100 per request, so Voicebox (71) and Paperclip (189) came back entirely pending on 12/18–12/21. Requests are now split into batches of `SBP_SOCKET_BATCH` (default 20). **Cost:** each request costs 100 quota units whatever its size, so a 71-package repo now costs 400 units (was 100) and Paperclip (189) needs 1,000, two hours of free-plan quota.
